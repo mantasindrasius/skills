@@ -1,0 +1,58 @@
+#!/bin/sh
+# Adds or updates this repo's skills and commands in a target repo.
+#
+# Usage: ./install <target-repo-dir>
+#
+# - skills/<name>/  -> <target>/.agents/skills/<name>/  (the whole directory is replaced)
+# - commands/<f>.md -> <target>/.agents/commands/<f>.md
+# - <target>/.agents/skills.lock records the source commit and every installed path. A path the
+#   previous install recorded that this repo no longer has is removed. A path the lock does not
+#   record (the target's own skills and commands) is never touched.
+# - <target>/.claude/skills and <target>/.claude/commands become symlinks into .agents/ when they
+#   do not exist yet.
+set -eu
+
+[ $# -eq 1 ] || { echo "usage: $0 <target-repo-dir>" >&2; exit 2; }
+source_dir=$(cd "$(dirname "$0")" && pwd)
+target=$(cd "$1" && pwd)
+[ "$target" != "$source_dir" ] || { echo "the target is this repo" >&2; exit 2; }
+
+commit=$(git -C "$source_dir" rev-parse HEAD)
+[ -z "$(git -C "$source_dir" status --porcelain)" ] || commit="$commit-dirty"
+
+lock="$target/.agents/skills.lock"
+new_paths=$( (cd "$source_dir" && ls -d skills/*/ commands/*.md) | sed 's|/$||' | sort)
+
+if [ -f "$lock" ]; then
+  grep -v -e '^#' -e '^[[:space:]]*$' "$lock" | sort | while IFS= read -r old; do
+    if ! printf '%s\n' "$new_paths" | grep -qxF "$old"; then
+      echo "remove .agents/$old"
+      rm -rf "$target/.agents/$old"
+    fi
+  done
+fi
+
+mkdir -p "$target/.agents/skills" "$target/.agents/commands"
+printf '%s\n' "$new_paths" | while IFS= read -r path; do
+  rm -rf "$target/.agents/$path"
+  cp -R "$source_dir/$path" "$target/.agents/$path"
+done
+
+{
+  echo "# Installed by $(git -C "$source_dir" remote get-url origin 2>/dev/null || echo "$source_dir")/install"
+  echo "# commit $commit — re-run the install to update; do not edit the paths below"
+  printf '%s\n' "$new_paths"
+} > "$lock"
+
+mkdir -p "$target/.claude"
+for kind in skills commands; do
+  link="$target/.claude/$kind"
+  if [ -L "$link" ] || [ ! -e "$link" ]; then
+    rm -f "$link"
+    ln -s "../.agents/$kind" "$link"
+  else
+    echo "warning: $link is not a symlink; left as it is" >&2
+  fi
+done
+
+echo "installed $(printf '%s\n' "$new_paths" | wc -l | tr -d ' ') skills and commands at $commit into $target"
